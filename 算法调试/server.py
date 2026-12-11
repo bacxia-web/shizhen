@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import csv
 import hashlib
+import hmac
 import importlib
 import io
 import json
@@ -13,6 +14,7 @@ import mimetypes
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -39,10 +41,18 @@ import vision
 from video_io import probe_video
 
 HERE = Path(__file__).resolve().parent
-SAMPLES_DIR = HERE.parent / '测试素材'
-RESULTS_DIR = HERE.parent / '测试结果' / '网页选片'
-CACHE_DIR = Path.home() / 'Library' / 'Caches' / '拾帧选片'
+SAMPLES_DIR = Path(os.environ.get('SHIZHEN_SAMPLES_DIR') or (HERE.parent / '测试素材')).expanduser().resolve()
+RESULTS_DIR = Path(os.environ.get('SHIZHEN_RESULTS_DIR') or (HERE.parent / '测试结果' / '网页选片')).expanduser().resolve()
+RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+if os.environ.get('SHIZHEN_CACHE_DIR'):
+    CACHE_DIR = Path(os.environ['SHIZHEN_CACHE_DIR']).expanduser().resolve()
+elif sys.platform == 'darwin':
+    CACHE_DIR = Path.home() / 'Library' / 'Caches' / '拾帧选片'
+else:
+    CACHE_DIR = Path(os.environ.get('XDG_CACHE_HOME') or (Path.home() / '.cache')).expanduser().resolve() / 'shizhen-picker'
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
+DEFAULT_CORS_ORIGINS = ('https://mossbell.cn', 'https://www.mossbell.cn', 'https://bacxia-web.github.io')
+STATIC_ROOT_FILES = frozenset({'app.css', 'app.js', 'archive.js', 'runtime-config.js'})
 SESSION = tempfile.TemporaryDirectory(prefix='拾帧-')
 TEMP = Path(SESSION.name)
 PARAM_LIMITS = dict(coarse_step=(4, 16), dense_step=(.25, 1), fine_step=(.05, .25),
@@ -80,9 +90,19 @@ def read_catalog():
     return {key: catalog[key] for key in dict.fromkeys([*COVERS, *catalog]) if key in catalog}
 
 
+def parse_trusted_hosts():
+    hosts = ['localhost', '127.0.0.1']
+    extra = os.environ.get('SHIZHEN_TRUSTED_HOSTS', '')
+    for raw in extra.split(','):
+        host = raw.strip()
+        if host and host not in hosts:
+            hosts.append(host)
+    return hosts
+
+
 catalog = read_catalog()
 app = Flask(__name__, static_folder=str(HERE / 'static'), static_url_path='/static')
-app.config['TRUSTED_HOSTS'] = ['localhost', '127.0.0.1']
+app.config['TRUSTED_HOSTS'] = parse_trusted_hosts()
 app.json.ensure_ascii = False
 lock = threading.RLock()
 session_cloud_key = ''
@@ -153,12 +173,74 @@ def fail(message, code=400):
     return jsonify(error=message), code
 
 
+def allowed_origins():
+    raw = os.environ.get('SHIZHEN_CORS_ORIGINS')
+    if raw is None:
+        return set(DEFAULT_CORS_ORIGINS)
+    return {item.strip().rstrip('/') for item in raw.split(',') if item.strip()}
+
+
+def is_origin_allowed(origin):
+    if not origin:
+        return True
+    cleaned = origin.rstrip('/')
+    return cleaned == request.host_url.rstrip('/') or cleaned in allowed_origins()
+
+
+def configured_access_token():
+    return os.environ.get('SHIZHEN_ACCESS_TOKEN', '').strip()
+
+
+def provided_access_token():
+    auth = request.headers.get('Authorization', '').strip()
+    if auth.lower().startswith('bearer '):
+        return auth[7:].strip()
+    header_token = request.headers.get('X-Shizhen-Token', '').strip()
+    if header_token:
+        return header_token
+    return request.args.get('token', '').strip()
+
+
+def is_authenticated():
+    expected = configured_access_token()
+    if not expected:
+        return True
+    supplied = provided_access_token()
+    return bool(supplied) and hmac.compare_digest(supplied, expected)
+
+
 @app.before_request
-def local_origin():
+def guard_origin_and_auth():
     origin = request.headers.get('Origin')
-    if request.method in ('POST', 'DELETE'):
-        if request.headers.get('Sec-Fetch-Site') == 'cross-site' or (origin and origin != request.host_url.rstrip('/')):
+    if request.method == 'OPTIONS' and request.path.startswith('/api/'):
+        if origin and not is_origin_allowed(origin):
             abort(403)
+        return app.make_response(('', 204))
+    if request.method in ('POST', 'DELETE'):
+        if origin:
+            if not is_origin_allowed(origin):
+                abort(403)
+        elif request.headers.get('Sec-Fetch-Site') == 'cross-site':
+            abort(403)
+    if request.path.startswith('/api/') and request.path != '/api/health':
+        if not is_authenticated():
+            response = jsonify(error='需要有效的访问口令。', auth_required=True)
+            response.status_code = 401
+            response.cache_control.no_store = True
+            return response
+
+
+@app.after_request
+def apply_cors_headers(response):
+    origin = request.headers.get('Origin')
+    if origin and is_origin_allowed(origin):
+        response.headers['Access-Control-Allow-Origin'] = origin.rstrip('/')
+        response.headers.add('Vary', 'Origin')
+        response.headers['Access-Control-Allow-Methods'] = 'GET, POST, DELETE, OPTIONS'
+        response.headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization, X-Shizhen-Token'
+        response.headers['Access-Control-Expose-Headers'] = 'X-Frame-Time, X-Video-Duration, Content-Disposition'
+        response.headers['Access-Control-Max-Age'] = '600'
+    return response
 
 
 @app.errorhandler(HTTPException)
@@ -171,10 +253,21 @@ def home():
     return app.send_static_file('index.html')
 
 
+@app.get('/<filename>')
+def root_static(filename):
+    if filename not in STATIC_ROOT_FILES:
+        abort(404)
+    return app.send_static_file(filename)
+
+
 @app.get('/api/health')
 def health():
-    return jsonify(app='shizhen-local-picker', ready=True, selection_policy=picker.POLICY,
-                   cloud_review_model=cloud_review.MODEL)
+    required = bool(configured_access_token())
+    response = jsonify(app='shizhen-local-picker', ready=True, selection_policy=picker.POLICY,
+                       cloud_review_model=cloud_review.MODEL, auth_required=required,
+                       authenticated=is_authenticated())
+    response.cache_control.no_store = True
+    return response
 
 
 def current_cloud_key():
@@ -742,10 +835,12 @@ def open_chrome(url):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='拾帧 · 日常选片')
-    parser.add_argument('--port', type=int, default=7866)
+    parser.add_argument('--host', default=os.environ.get('SHIZHEN_HOST', '127.0.0.1'))
+    parser.add_argument('--port', type=int, default=int(os.environ.get('SHIZHEN_PORT', '7866')))
     parser.add_argument('--open', action='store_true', help='就绪后在 Chrome 中打开')
     args = parser.parse_args()
-    url = f'http://127.0.0.1:{args.port}'
+    app.config['TRUSTED_HOSTS'] = parse_trusted_hosts()
+    url = f'http://{args.host}:{args.port}'
     if args.open:
         try:
             with urlopen(url + '/api/health', timeout=1) as reply:
@@ -755,7 +850,7 @@ if __name__ == '__main__':
         if existing.get('app') == 'shizhen-local-picker' and existing.get('selection_policy') == picker.POLICY:
             open_chrome(url)
             raise SystemExit(0)
-    server = make_server('127.0.0.1', args.port, app, threaded=True)
+    server = make_server(args.host, args.port, app, threaded=True)
     print(f'拾帧已就绪　{url}', flush=True)
     if args.open:
         open_chrome(url)

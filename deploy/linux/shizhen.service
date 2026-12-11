@@ -1,0 +1,19 @@
+[Unit]
+Description=Shizhen Video Frame Picker Backend
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=shizhen
+Group=shizhen
+WorkingDirectory=/opt/shizhen/算法调试
+EnvironmentFile=/etc/shizhen/service.env
+ExecStart=/opt/shizhen/算法调试/.venv/bin/python /opt/shizhen/算法调试/server.py --host 127.0.0.1 --port 7866
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

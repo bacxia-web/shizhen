@@ -5,9 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f7f7f2">
   <title>拾帧 · 日常选片工作台</title>
-  <link rel="stylesheet" href="/static/app.css">
-  <script src="/static/app.js" defer></script>
-  <script src="/static/archive.js" defer></script>
+  <link rel="stylesheet" href="./app.css">
+  <script src="./runtime-config.js" defer></script>
+  <script src="./app.js" defer></script>
+  <script src="./archive.js" defer></script>
 </head>
 <body>
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -30,7 +31,7 @@
   <header class="topbar"><div class="nav-inner">
     <a class="brand" href="#workspace" aria-label="拾帧工作台"><span class="brandmark" aria-hidden="true"><i></i></span>拾帧</a>
     <nav aria-label="主导航"><a href="#workspace" aria-current="page">选片工作台</a><button type="button" class="nav-link" data-open-library>样片库</button><button type="button" class="nav-link" id="open-history">运行历史</button><a href="#settings-title" class="settings-link">参数</a></nav>
-    <a href="#cloud-review" class="local-status">云端复核设置</a>
+    <div class="topbar-actions"><button type="button" class="local-status backend-toggle" id="backend-toggle" hidden>连接选片后端</button><a href="#cloud-review" class="local-status">云端复核设置</a></div>
   </div></header>
   <main id="workspace">
     <section class="hero" id="drop-zone" aria-labelledby="hero-title">
@@ -64,6 +65,29 @@
     </section>
     <div class="work-surface">
       <div class="main-column">
+        <section id="backend-panel" class="backend-panel" aria-labelledby="backend-title" hidden>
+          <div class="backend-head">
+            <div>
+              <h2 id="backend-title">连接选片后端服务</h2>
+              <p id="backend-summary" class="muted">在线上传视频并自动抽帧需要连接到你部署的 Linux 选片服务。</p>
+            </div>
+            <button type="button" class="subtle-button" id="backend-collapse" hidden>收起</button>
+          </div>
+          <form id="backend-form" class="backend-form" autocomplete="off">
+            <label>后端 HTTPS 地址
+              <input id="backend-url" type="url" placeholder="https://api.mossbell.cn/shizhen" autocomplete="off" autocapitalize="none" spellcheck="false" required>
+            </label>
+            <label>访问口令
+              <input id="backend-token" type="password" placeholder="如服务端启用了 SHIZHEN_ACCESS_TOKEN 请填写" autocomplete="off" autocapitalize="none" spellcheck="false">
+            </label>
+            <div class="backend-actions">
+              <button class="tool-button" type="submit" id="backend-save">测试并连接</button>
+              <button class="subtle-button" type="button" id="backend-clear" hidden>清除已存配置</button>
+              <a class="cloud-link" href="https://github.com/bacxia-web/shizhen/blob/main/deploy/linux/README.md" target="_blank" rel="noopener noreferrer">云服务器部署指引 ↗</a>
+            </div>
+            <p id="backend-feedback" class="cloud-feedback" role="status" hidden></p>
+          </form>
+        </section>
         <div id="feedback" class="feedback" role="status" hidden>
           <div><strong id="progress-stage"></strong><span id="progress-value"></span></div>
           <progress id="progress-bar" max="100" value="0"></progress>

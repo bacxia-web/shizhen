@@ -484,6 +484,4 @@ $('stage-prev').onclick = () => changePage(archive.groups[archive.key].page - 1)
 $('stage-next').onclick = () => changePage(archive.groups[archive.key].page + 1);
 $('action-picker').onchange = e => selectAction(e.target.value, true);
 $('open-history').onclick = () => { $('history').showModal(); loadHistory(); };
-renderWeights(); renderControls(); loadSamples(); cloudOperation('load');
-const initialRun = new URLSearchParams(location.search).get('run');
-if (initialRun) restoreRun(initialRun);
+bootWorkbench();

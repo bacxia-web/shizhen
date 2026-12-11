@@ -1,11 +1,167 @@
 'use strict';
 
 const $ = id => document.getElementById(id);
+const STORAGE_API_BASE = 'shizhen.apiBase';
+const STORAGE_TOKEN = 'shizhen.accessToken';
+const isLocalHost = ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
+const backend = {apiBase: '', token: '', state: isLocalHost ? 'connected' : 'unconfigured', authRequired: false, panelOpen: false};
 const defaults = {coarse_step: 4, dense_step: 0.5, fine_step: 0.1, expression_weight: 0.55, diversity: 0.6, audio_weight: 0.45, deep_review: false, cloud_review: false};
 const paramNames = {coarse_step: '全片粗采', dense_step: '片段加密', fine_step: '邻帧精挑', expression_weight: '人物表情权重', diversity: '画面多样性', audio_weight: '声音线索', deep_review: '本机大模型复核', cloud_review: '云端复核'};
 const state = {samples: [], source: null, localURL: null, current: null, previous: null, busy: false, compare: false,
   lightFrames: [], lightIndex: 0, lightContext: {}, libraryError: false};
 let retryAction = null;
+
+function normalizeApiBase(raw) {
+  const text = String(raw || '').trim().replace(/\/+$/, '');
+  if (!text) return '';
+  try {
+    const parsed = new URL(text);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    return parsed.origin + parsed.pathname.replace(/\/+$/, '');
+  } catch { return ''; }
+}
+function initBackendConfig() {
+  const queryApi = new URLSearchParams(location.search).get('api');
+  const fromQuery = normalizeApiBase(queryApi);
+  const fromConfig = normalizeApiBase(window.SHIZHEN_CONFIG?.apiBase);
+  let savedBase = '', savedToken = '';
+  try {
+    savedBase = normalizeApiBase(localStorage.getItem(STORAGE_API_BASE));
+    savedToken = (localStorage.getItem(STORAGE_TOKEN) || '').trim();
+  } catch { /* Storage may be restricted in private mode. */ }
+  if (fromQuery) {
+    backend.apiBase = fromQuery;
+    try { localStorage.setItem(STORAGE_API_BASE, fromQuery); } catch { /* ignore */ }
+  } else {
+    backend.apiBase = savedBase || fromConfig || '';
+  }
+  backend.token = savedToken;
+  if (!isLocalHost && !backend.apiBase) {
+    backend.state = 'unconfigured';
+    backend.panelOpen = true;
+  }
+}
+function hasBackendTarget() {
+  return isLocalHost || !!backend.apiBase;
+}
+function apiUrl(path) {
+  if (!path) return '';
+  if (/^(?:https?:|blob:|data:)/i.test(path)) return path;
+  return (backend.apiBase || '') + path;
+}
+function mediaUrl(path) {
+  const resolved = apiUrl(path);
+  if (!resolved || /^(?:blob:|data:)/i.test(resolved) || !backend.token) return resolved;
+  try {
+    const parsed = new URL(resolved, document.baseURI);
+    if (!parsed.searchParams.has('token')) parsed.searchParams.set('token', backend.token);
+    return parsed.href;
+  } catch { return resolved; }
+}
+function authHeaders(extra = {}) {
+  return backend.token ? {...extra, Authorization: 'Bearer ' + backend.token} : {...extra};
+}
+function openBackendPanel(focusToken = false) {
+  backend.panelOpen = true;
+  renderBackendPanel();
+  const target = $(focusToken ? 'backend-token' : 'backend-url');
+  if (target) target.focus({preventScroll: false});
+}
+function renderBackendPanel() {
+  const toggle = $('backend-toggle'), panel = $('backend-panel');
+  const showControls = !isLocalHost || !!backend.apiBase || backend.authRequired || backend.panelOpen;
+  toggle.hidden = !showControls;
+  toggle.classList.toggle('connected', backend.state === 'connected' && (!isLocalHost || !!backend.apiBase));
+  toggle.classList.toggle('needs-auth', backend.state === 'auth_required' || backend.state === 'error');
+  const labels = {
+    connected: backend.apiBase ? '已连云端后端' : '后端口令已通过',
+    auth_required: '需输入访问口令',
+    error: '后端连接异常',
+    unconfigured: '连接选片后端'
+  };
+  toggle.textContent = labels[backend.state] || '连接选片后端';
+  panel.hidden = !backend.panelOpen;
+  const collapse = $('backend-collapse');
+  collapse.hidden = !isLocalHost && backend.state !== 'connected';
+  const urlInput = $('backend-url');
+  urlInput.required = !isLocalHost;
+  if (!urlInput.matches(':focus') && urlInput.value !== backend.apiBase) urlInput.value = backend.apiBase;
+  const tokenInput = $('backend-token');
+  if (!tokenInput.matches(':focus') && tokenInput.value !== backend.token) tokenInput.value = backend.token;
+  $('backend-clear').hidden = !backend.apiBase && !backend.token;
+  if (backend.state === 'connected' && backend.apiBase) {
+    $('backend-summary').textContent = '当前已连接到 ' + backend.apiBase + '。可以随时更换后端地址或更新访问口令。';
+  } else if (backend.state === 'auth_required') {
+    $('backend-summary').textContent = '后端服务已启用访问口令保护，请输入口令后再继续选片。';
+  } else if (isLocalHost) {
+    $('backend-summary').textContent = '本机服务默认无需填写地址；如需测试远程后端或填写口令，可在此配置。';
+  } else {
+    $('backend-summary').textContent = '当前页面托管在 mossbell.cn/shizhen/。填入你的云服务器 HTTPS 后端地址和访问口令，即可在线上传视频选片。';
+  }
+}
+async function verifyBackendConnection(candidateBase, candidateToken, {save = false, quiet = false} = {}) {
+  const feedbackNode = $('backend-feedback');
+  const setNote = (text, failed = false) => {
+    if (quiet) return;
+    feedbackNode.textContent = text;
+    feedbackNode.hidden = !text;
+    feedbackNode.classList.toggle('failed', failed);
+  };
+  if (!isLocalHost && !candidateBase) {
+    backend.state = 'unconfigured';
+    backend.panelOpen = true;
+    setNote('请填写以 https:// 开头的后端地址。', true);
+    renderBackendPanel();
+    return false;
+  }
+  if (!quiet) setNote('正在连接选片后端并验证口令…', false);
+  const headers = candidateToken ? {Authorization: 'Bearer ' + candidateToken} : {};
+  let response;
+  try {
+    response = await fetch((candidateBase || '') + '/api/health', {headers});
+  } catch {
+    backend.state = 'error';
+    backend.panelOpen = true;
+    setNote('无法连接到后端地址，请检查 HTTPS 证书、服务状态或 CORS 配置。', true);
+    renderBackendPanel();
+    return false;
+  }
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data.app !== 'shizhen-local-picker') {
+    backend.state = 'error';
+    backend.panelOpen = true;
+    setNote('目标地址不是有效的拾帧后端服务（HTTP ' + response.status + '）。', true);
+    renderBackendPanel();
+    return false;
+  }
+  backend.authRequired = !!data.auth_required;
+  if (data.auth_required && !data.authenticated) {
+    if (save) {
+      backend.apiBase = candidateBase;
+      try { if (candidateBase) localStorage.setItem(STORAGE_API_BASE, candidateBase); } catch { /* ignore */ }
+    }
+    backend.state = 'auth_required';
+    backend.panelOpen = true;
+    setNote(candidateToken ? '已连上后端，但访问口令不正确，请重新输入。' : '已连上后端，请输入服务端配置的访问口令。', true);
+    renderBackendPanel();
+    return false;
+  }
+  if (save) {
+    backend.apiBase = candidateBase;
+    backend.token = candidateToken;
+    try {
+      if (candidateBase) localStorage.setItem(STORAGE_API_BASE, candidateBase);
+      else localStorage.removeItem(STORAGE_API_BASE);
+      if (candidateToken) localStorage.setItem(STORAGE_TOKEN, candidateToken);
+      else localStorage.removeItem(STORAGE_TOKEN);
+    } catch { /* ignore */ }
+  }
+  backend.state = 'connected';
+  backend.panelOpen = false;
+  setNote('连接成功，已就绪。', false);
+  renderBackendPanel();
+  return true;
+}
 
 function elem(tag, className, content) {
   const node = document.createElement(tag);
@@ -44,13 +200,27 @@ function paramValue(key, value) {
   return key.endsWith('_step') ? value + ' 秒' : Math.round(value * 100) + '%';
 }
 async function api(url, body, method = 'POST') {
-  const options = body === undefined ? {} : {method, headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)};
+  if (!hasBackendTarget()) {
+    openBackendPanel(false);
+    throw new Error('请先在上方填写选片后端地址并连接。');
+  }
+  const baseHeaders = body === undefined ? {} : {'Content-Type': 'application/json'};
+  const options = body === undefined ? {headers: authHeaders()}
+    : {method, headers: authHeaders(baseHeaders), body: JSON.stringify(body)};
   let response;
-  try { response = await fetch(url, options); }
-  catch { throw new Error('无法连接本机选片服务。'); }
+  try { response = await fetch(apiUrl(url), options); }
+  catch { throw new Error(backend.apiBase ? '无法连接选片后端服务，请检查地址和网络。' : '无法连接本机选片服务。'); }
   const data = await response.json().catch(() => ({}));
+  if (response.status === 401) {
+    backend.authRequired = true;
+    backend.state = 'auth_required';
+    openBackendPanel(true);
+    const error = new Error(data.error || '访问口令无效或未填写，请在上方输入口令。');
+    error.status = 401;
+    throw error;
+  }
   if (!response.ok) {
-    const error = new Error(data.error || '本机服务返回错误（' + response.status + '）。');
+    const error = new Error(data.error || '选片服务返回错误（' + response.status + '）。');
     error.status = response.status;
     throw error;
   }
@@ -181,14 +351,15 @@ function setCover(sample) {
   const video = $('hero-video');
   video.pause();
   if (player.stillURL) URL.revokeObjectURL(player.stillURL);
-  const url = archived ? source.video : local ? state.localURL : sample && (sample.video || '/api/samples/' + encodeURIComponent(sample.id) + '/video');
+  const rawUrl = archived ? source.video : local ? state.localURL : sample && (sample.video || '/api/samples/' + encodeURIComponent(sample.id) + '/video');
+  const url = local ? rawUrl : mediaUrl(rawUrl);
   Object.assign(player, {key, url: url ? new URL(url, document.baseURI).href : '', sample, source,
     time: Number(sample?.preview_time) || 0, duration: archived && !source.available ? 0 : Number(source?.duration || sample?.duration) || 0,
     native: false, touched: false, stillURL: null});
   playerNote();
   $('exact-frame').removeAttribute('src');
   if (sample?.preview) {
-    $('hero-poster').src = sample.preview;
+    $('hero-poster').src = mediaUrl(sample.preview);
     $('cover-name').textContent = displayName(sample.name);
     $('cover-time').textContent = frameDimensions(sample);
   }
@@ -220,7 +391,7 @@ async function fetchStill(time, step, generation, signal) {
   const get = async () => {
     const endpoint = await frameEndpoint();
     if (player.generation !== generation || signal.aborted) throw new DOMException('已切换画面', 'AbortError');
-    return fetch(endpoint + '?' + new URLSearchParams({t: String(time), step: String(step)}), {signal});
+    return fetch(apiUrl(endpoint) + '?' + new URLSearchParams({t: String(time), step: String(step)}), {signal, headers: authHeaders()});
   };
   let response = await get();
   if (response.status === 404 && source?.kind === 'local' && hadId && player.generation === generation) {
@@ -293,7 +464,7 @@ async function saveCurrentFrame() {
     const endpoint = await frameEndpoint();
     if (generation !== player.generation) return;
     const link = elem('a');
-    link.href = endpoint + '?' + new URLSearchParams({t: String(time), step: '0', download: '1'});
+    link.href = mediaUrl(endpoint + '?' + new URLSearchParams({t: String(time), step: '0', download: '1'}));
     link.download = '拾帧-' + time.toFixed(3) + 's.jpg';
     document.body.append(link); link.click(); link.remove();
   } catch (e) { if (generation === player.generation) playerNote(e.message); }
@@ -395,7 +566,7 @@ function sampleCard(sample) {
   const wrap = elem('div', 'sample-pic');
   if (sample.preview) {
     const img = elem('img');
-    img.alt = ''; img.loading = 'lazy'; img.src = sample.preview;
+    img.alt = ''; img.loading = 'lazy'; img.src = mediaUrl(sample.preview);
     if (sample.height > sample.width) img.classList.add('vertical-cover');
     img.addEventListener('error', () => { img.hidden = true; }, {once: true});
     wrap.append(img);
@@ -437,18 +608,26 @@ async function loadSamples() {
   }
 }
 function upload(file, report) {
+  if (!hasBackendTarget()) {
+    openBackendPanel(false);
+    return Promise.reject(new Error('请先在上方填写选片后端地址并连接。'));
+  }
   return new Promise((resolve, reject) => {
     const req = new XMLHttpRequest();
-    req.open('POST', '/api/sources?filename=' + encodeURIComponent(file.name));
+    req.open('POST', apiUrl('/api/sources?filename=' + encodeURIComponent(file.name)));
     req.setRequestHeader('Content-Type', 'application/octet-stream');
+    if (backend.token) req.setRequestHeader('Authorization', 'Bearer ' + backend.token);
     req.responseType = 'json';
     req.upload.onprogress = e => { if (e.lengthComputable) report(100 * e.loaded / e.total, '正在导入本地视频'); };
     req.upload.onload = () => report(0, '正在读取视频信息', true);
     req.onload = () => {
       if (req.status >= 200 && req.status < 300 && req.response?.id) resolve(req.response);
-      else reject(new Error(req.response?.error || '导入失败（' + req.status + '）。'));
+      else if (req.status === 401) {
+        backend.authRequired = true; backend.state = 'auth_required'; openBackendPanel(true);
+        reject(new Error(req.response?.error || '访问口令无效或未填写，请在上方输入口令。'));
+      } else reject(new Error(req.response?.error || '导入失败（' + req.status + '）。'));
     };
-    req.onerror = () => reject(new Error('上传中断，请检查本机服务后重试。'));
+    req.onerror = () => reject(new Error('上传中断，请检查选片后端服务后重试。'));
     req.send(file);
   });
 }
@@ -549,7 +728,7 @@ function frameCard(frames, index, context = {}) {
   button.type = 'button';
   button.setAttribute('aria-label', [context.badge, context.preview ? '查看分析预览' : '查看原图', exactTime(item.time)].filter(Boolean).join('，'));
   const picture = elem('span', 'frame-pic'), img = elem('img');
-  img.src = item.thumbnail || item.url; img.loading = 'lazy'; img.alt = '';
+  img.src = mediaUrl(item.thumbnail || item.url); img.loading = 'lazy'; img.alt = '';
   picture.append(img);
   if (context.badge) picture.append(elem('span', 'frame-stage-badge', context.badge));
   const meta = elem('span', 'frame-meta');
@@ -585,7 +764,7 @@ function renderResult() {
   $('result-note').textContent = result.note || (!frames.length ? '本段视频没有可导出的画面。' : '');
   $('result-note').hidden = !$('result-note').textContent;
   $('download-all').hidden = !result.zip || !frames.length;
-  if (result.zip) $('download-all').href = result.zip;
+  if (result.zip) $('download-all').href = mediaUrl(result.zip);
   $('compare').hidden = !state.previous;
   $('compare').setAttribute('aria-pressed', String(state.compare));
   $('compare').lastChild.textContent = state.compare ? '收起对照' : '对照上轮';
@@ -698,14 +877,15 @@ function paintLight() {
   const total = ctx.group ? ctx.group.total : frames.length;
   const kind = ctx.preview ? '分析预览' : '原尺寸照片';
   $('light-title').textContent = [ctx.label || kind, (position + 1) + ' / ' + total].join(' · ');
-  if ($('light-image').getAttribute('src') !== f.url) $('light-image').src = f.url;
+  const lightUrl = mediaUrl(f.url);
+  if ($('light-image').getAttribute('src') !== lightUrl) $('light-image').src = lightUrl;
   $('light-image').alt = '原片 ' + exactTime(f.time) + ' 的' + kind;
   const dimensions = ctx.preview ? (f.preview_width && f.preview_height ? f.preview_width + ' × ' + f.preview_height : '') : frameDimensions(f);
   $('light-meta').textContent = [exactTime(f.time), kind, dimensions, f.pts_us == null ? '' : '帧 ID ' + f.pts_us].filter(Boolean).join(' · ');
   $('light-reasons').textContent = [f.role, f.status, ...(f.reasons || []), ctx.group ? frameOutcome(f.pts_us, ctx.group.key) : ''].filter(Boolean).join(' · ');
   $('locate-frame').hidden = !state.source || (state.source.kind === 'archive' && !state.source.available);
   $('download-one').hidden = !!ctx.preview;
-  if (ctx.preview) $('download-one').removeAttribute('href'); else $('download-one').href = f.download || f.url;
+  if (ctx.preview) $('download-one').removeAttribute('href'); else $('download-one').href = mediaUrl(f.download || f.url);
   document.querySelector('.light-prev').disabled = position <= 0;
   document.querySelector('.light-next').disabled = position >= total - 1;
 }
@@ -749,4 +929,75 @@ drop.addEventListener('dragleave', e => { e.preventDefault(); if (--dragDepth <=
 drop.addEventListener('dragover', e => { e.preventDefault(); e.dataTransfer.dropEffect = state.busy ? 'none' : 'copy'; });
 drop.addEventListener('drop', e => { e.preventDefault(); dragDepth = 0; drop.classList.remove('dragging'); chooseFile(e.dataTransfer.files[0]); });
 ['dragover','drop'].forEach(name => window.addEventListener(name, e => { if ([...e.dataTransfer.types].includes('Files')) e.preventDefault(); }));
+
+$('backend-toggle').addEventListener('click', () => {
+  backend.panelOpen = !backend.panelOpen;
+  renderBackendPanel();
+});
+$('backend-collapse').addEventListener('click', () => {
+  backend.panelOpen = false;
+  renderBackendPanel();
+});
+$('backend-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const rawBase = $('backend-url').value.trim();
+  const normalized = normalizeApiBase(rawBase);
+  if (rawBase && !normalized) {
+    const feedbackNode = $('backend-feedback');
+    feedbackNode.textContent = '请输入合法的 http:// 或 https:// 地址。';
+    feedbackNode.classList.add('failed');
+    feedbackNode.hidden = false;
+    return;
+  }
+  const token = $('backend-token').value.trim();
+  $('backend-save').disabled = true;
+  try {
+    const ok = await verifyBackendConnection(normalized, token, {save: true});
+    if (ok) {
+      $('error-box').hidden = true;
+      await Promise.all([loadSamples(), cloudOperation('load')]);
+      const initialRun = new URLSearchParams(location.search).get('run');
+      if (initialRun && !state.current) restoreRun(initialRun);
+    }
+  } finally {
+    $('backend-save').disabled = false;
+  }
+});
+$('backend-clear').addEventListener('click', () => {
+  backend.apiBase = normalizeApiBase(window.SHIZHEN_CONFIG?.apiBase) || '';
+  backend.token = '';
+  backend.state = isLocalHost ? 'connected' : (backend.apiBase ? 'unconfigured' : 'unconfigured');
+  try {
+    localStorage.removeItem(STORAGE_API_BASE);
+    localStorage.removeItem(STORAGE_TOKEN);
+  } catch { /* ignore */ }
+  $('backend-url').value = backend.apiBase;
+  $('backend-token').value = '';
+  $('backend-feedback').textContent = '已清除本地保存的后端配置。';
+  $('backend-feedback').classList.remove('failed');
+  $('backend-feedback').hidden = false;
+  renderBackendPanel();
+});
+
+async function bootWorkbench() {
+  initBackendConfig();
+  renderWeights();
+  renderControls();
+  renderBackendPanel();
+  if (!hasBackendTarget()) {
+    $('sample-grid').replaceChildren(elem('p', 'muted', '连接选片后端后，可上传视频或浏览服务端样片库。'));
+    $('cloud-config-status').textContent = '连接选片后端后可读取云端复核配置。';
+    return;
+  }
+  const ok = await verifyBackendConnection(backend.apiBase, backend.token, {save: false, quiet: isLocalHost && !backend.apiBase});
+  if (!ok) {
+    $('sample-grid').replaceChildren(elem('p', 'muted', '请先在上方完成后端连接与口令验证。'));
+    $('cloud-config-status').textContent = '等待连接选片后端。';
+    return;
+  }
+  loadSamples();
+  cloudOperation('load');
+  const initialRun = new URLSearchParams(location.search).get('run');
+  if (initialRun) restoreRun(initialRun);
+}
 
