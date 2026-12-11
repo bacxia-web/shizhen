@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f5f2eb">
+  <title>拾帧 · 人像选片</title>
+  <link rel="stylesheet" href="app.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="i-brand" viewBox="0 0 32 32"><path d="M4 12V5h8m8 0h8v7m0 8v7h-8m-8 0H4v-7" stroke-width="2.3"/><path d="M11 10h11l-2 12H9z" fill="currentColor" stroke="none"/><path d="M15 8h9l-1.2 8" stroke-width="1.3"/></symbol>
+    <symbol id="i-local" viewBox="0 0 24 24"><rect x="6" y="3" width="12" height="18" rx="3"/><path d="M10 17h4"/></symbol>
+    <symbol id="i-pick" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m10 9 5 3-5 3z" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M4 12h15m-6-6 6 6-6 6"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="m14 5-7 7 7 7"/></symbol>
+    <symbol id="i-next" viewBox="0 0 24 24"><path d="m10 5 7 7-7 7"/></symbol>
+    <symbol id="i-swap" viewBox="0 0 24 24"><path d="M4 8h15l-4-4m5 12H5l4 4"/></symbol>
+    <symbol id="i-focus" viewBox="0 0 24 24"><path d="M3 8V4h4m10 0h4v4m0 8v4h-4m-10 0H3v-4"/><circle cx="12" cy="10" r="2.4"/><path d="M7 17c1-3.5 9-3.5 10 0"/></symbol>
+    <symbol id="i-save" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.4"/><path d="m5 18 5-5 3 2 4-5 4 5"/></symbol>
+  </svg>
+
+  <main id="landing" class="page home">
+    <header class="bar">
+      <div class="wordmark"><svg><use href="#i-brand"/></svg><span>拾帧</span></div>
+      <span class="local"><svg><use href="#i-local"/></svg>本机处理</span>
+    </header>
+    <section class="intro">
+      <div class="art" aria-hidden="true">
+        <div class="film-body">
+          <div class="film-perfs top"></div><div class="film-perfs bottom"></div>
+          <div class="exposure prev"></div>
+          <div class="exposure main-exposure"><i class="lightpath"></i><i class="lightpath second"></i><i class="lightpath third"></i><i class="lightpath fourth"></i><span class="focus-corner tl"></span><span class="focus-corner tr"></span><span class="focus-corner bl"></span><span class="focus-corner br"></span></div>
+          <div class="exposure next"></div>
+        </div>
+      </div>
+      <h1>留下自然的<span class="title-last">一帧<span class="accent">。</span></span></h1>
+      <p class="lead">从人像视频里，挑出最多 12 个动人的瞬间。</p>
+      <button class="primary pick" id="pick"><svg><use href="#i-pick"/></svg><span>选择本地视频</span><svg class="tail"><use href="#i-arrow"/></svg></button>
+      <p class="helper">分析时即可选片，点开照片可滑看前后帧。</p>
+    </section>
+  </main>
+
+  <main id="review" class="page" hidden>
+    <header class="bar">
+      <div class="wordmark"><svg><use href="#i-brand"/></svg><span>拾帧</span></div>
+      <button class="link-button" id="replace"><svg><use href="#i-swap"/></svg>换视频</button>
+    </header>
+    <div class="review-heading"><h1>候选照片</h1><span id="count" aria-label="候选数量">0 <small>/ 12</small></span></div>
+    <p id="file-info" class="file-info"></p>
+    <section id="scan-status" class="scan-status" aria-label="分析进度">
+      <div class="status-line"><span class="activity-dot" aria-hidden="true"></span><span id="scan-text"></span><span id="scan-percent" class="mono"></span></div>
+      <div id="progress-track" class="progress-track" role="progressbar" aria-label="视频分析" aria-valuemin="0" aria-valuemax="100"><div id="progress-bar"></div></div>
+    </section>
+    <div id="empty" class="empty"><svg><use href="#i-image"/></svg><p id="empty-label">正在寻找第一张候选照片…</p></div>
+    <div id="grid" class="grid" aria-label="候选照片列表"></div>
+    <p id="grid-hint" class="helper" hidden>点开照片，滑动查看前后帧。</p>
+    <nav id="groups" class="groups" aria-label="候选分组" hidden>
+      <button id="prior-group">上一组</button>
+      <span id="group-number" aria-live="polite"></span>
+      <button id="next-group">再看一组</button>
+    </nav>
+    <button id="leave" class="quiet">结束本次选片</button>
+  </main>
+
+  <main id="detail" class="detail" hidden>
+    <header class="detail-bar">
+      <button id="back" class="detail-back" aria-label="返回候选列表"><svg><use href="#i-back"/></svg>候选列表<span id="new-candidates" hidden>有新候选</span></button>
+      <button id="focus" class="focus-button" aria-pressed="false"><svg><use href="#i-focus"/></svg>指定主角</button>
+    </header>
+    <div class="stage" id="stage">
+      <img id="detail-img" alt="当前视频帧" draggable="false">
+      <div id="photo-status" class="photo-status" role="status" hidden></div>
+    </div>
+    <section class="detail-controls">
+      <div class="detail-heading"><h2>微调选帧</h2><span class="time" id="detail-time"></span></div>
+      <div class="steppers">
+        <button id="previous"><svg><use href="#i-back"/></svg>上一帧</button>
+        <span id="offset" class="offset"></span>
+        <button id="next">下一帧<svg><use href="#i-next"/></svg></button>
+      </div>
+      <button id="save" class="primary save"><svg id="save-icon"><use href="#i-save"/></svg><span id="save-text">导出原片</span></button>
+    </section>
+  </main>
+
+  <div id="confirm" class="overlay" hidden>
+    <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+      <h2 id="confirm-title">结束这次选片？</h2>
+      <p>本次候选列表会关闭。已保存的照片可以在相册查看。</p>
+      <div class="dialog-actions"><button id="keep">继续选片</button><button id="exit">结束选片</button></div>
+    </section>
+  </div>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

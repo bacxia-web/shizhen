@@ -1,0 +1,30 @@
+# macOS
+.DS_Store
+._*
+
+# Large test media, outputs, and build artifacts
+/测试素材/
+/测试结果/
+*.apk
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# Local secrets & runtime databases
+.env
+.env.*
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+
+# Editors & IDEs
+.idea/
+.vscode/
+*.swp
+*.swo
