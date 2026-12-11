@@ -1,0 +1,6 @@
+shizhen.mossbell.cn {
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:7866 {
+		flush_interval -1
+	}
+}

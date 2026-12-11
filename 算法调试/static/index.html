@@ -74,11 +74,11 @@
             <button type="button" class="subtle-button" id="backend-collapse" hidden>收起</button>
           </div>
           <form id="backend-form" class="backend-form" autocomplete="off">
-            <label>后端 HTTPS 地址
-              <input id="backend-url" type="url" placeholder="https://api.mossbell.cn/shizhen" autocomplete="off" autocapitalize="none" spellcheck="false" required>
+            <label id="backend-url-field">后端 HTTPS 地址
+              <input id="backend-url" type="url" placeholder="https://shizhen.mossbell.cn" autocomplete="off" autocapitalize="none" spellcheck="false" required>
             </label>
             <label>访问口令
-              <input id="backend-token" type="password" placeholder="如服务端启用了 SHIZHEN_ACCESS_TOKEN 请填写" autocomplete="off" autocapitalize="none" spellcheck="false">
+              <input id="backend-token" type="password" placeholder="请输入服务端设置的访问口令" autocomplete="off" autocapitalize="none" spellcheck="false">
             </label>
             <div class="backend-actions">
               <button class="tool-button" type="submit" id="backend-save">测试并连接</button>

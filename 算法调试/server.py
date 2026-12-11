@@ -257,6 +257,13 @@ def home():
 def root_static(filename):
     if filename not in STATIC_ROOT_FILES:
         abort(404)
+    if filename == 'runtime-config.js':
+        response = app.response_class(
+            "'use strict';\nwindow.SHIZHEN_CONFIG = { apiBase: '', sameOrigin: true };\n",
+            mimetype='application/javascript; charset=utf-8',
+        )
+        response.cache_control.no_store = True
+        return response
     return app.send_static_file(filename)
 
 

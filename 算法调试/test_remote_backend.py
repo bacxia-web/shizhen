@@ -56,6 +56,8 @@ class RemoteBackendTest(unittest.TestCase):
         for asset in ('app.css', 'app.js', 'archive.js', 'runtime-config.js'):
             response = self.client.get('/' + asset)
             self.assertEqual(response.status_code, 200, asset)
+            if asset == 'runtime-config.js':
+                self.assertIn('sameOrigin: true', response.get_data(as_text=True))
             response.close()
         missing = self.client.get('/server.py')
         self.assertEqual(missing.status_code, 404)

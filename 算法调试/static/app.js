@@ -4,7 +4,8 @@ const $ = id => document.getElementById(id);
 const STORAGE_API_BASE = 'shizhen.apiBase';
 const STORAGE_TOKEN = 'shizhen.accessToken';
 const isLocalHost = ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
-const backend = {apiBase: '', token: '', state: isLocalHost ? 'connected' : 'unconfigured', authRequired: false, panelOpen: false};
+const sameOriginBackend = isLocalHost || !!window.SHIZHEN_CONFIG?.sameOrigin;
+const backend = {apiBase: '', token: '', state: sameOriginBackend ? 'connected' : 'unconfigured', authRequired: false, panelOpen: false};
 const defaults = {coarse_step: 4, dense_step: 0.5, fine_step: 0.1, expression_weight: 0.55, diversity: 0.6, audio_weight: 0.45, deep_review: false, cloud_review: false};
 const paramNames = {coarse_step: '全片粗采', dense_step: '片段加密', fine_step: '邻帧精挑', expression_weight: '人物表情权重', diversity: '画面多样性', audio_weight: '声音线索', deep_review: '本机大模型复核', cloud_review: '云端复核'};
 const state = {samples: [], source: null, localURL: null, current: null, previous: null, busy: false, compare: false,
@@ -32,17 +33,19 @@ function initBackendConfig() {
   if (fromQuery) {
     backend.apiBase = fromQuery;
     try { localStorage.setItem(STORAGE_API_BASE, fromQuery); } catch { /* ignore */ }
+  } else if (sameOriginBackend) {
+    backend.apiBase = '';
   } else {
     backend.apiBase = savedBase || fromConfig || '';
   }
   backend.token = savedToken;
-  if (!isLocalHost && !backend.apiBase) {
+  if (!sameOriginBackend && !backend.apiBase) {
     backend.state = 'unconfigured';
     backend.panelOpen = true;
   }
 }
 function hasBackendTarget() {
-  return isLocalHost || !!backend.apiBase;
+  return sameOriginBackend || !!backend.apiBase;
 }
 function apiUrl(path) {
   if (!path) return '';
@@ -69,34 +72,40 @@ function openBackendPanel(focusToken = false) {
 }
 function renderBackendPanel() {
   const toggle = $('backend-toggle'), panel = $('backend-panel');
-  const showControls = !isLocalHost || !!backend.apiBase || backend.authRequired || backend.panelOpen;
+  const showControls = !sameOriginBackend || !!backend.apiBase || backend.authRequired || backend.panelOpen;
   toggle.hidden = !showControls;
-  toggle.classList.toggle('connected', backend.state === 'connected' && (!isLocalHost || !!backend.apiBase));
+  toggle.classList.toggle('connected', backend.state === 'connected' && (!isLocalHost || !!backend.apiBase || backend.authRequired));
   toggle.classList.toggle('needs-auth', backend.state === 'auth_required' || backend.state === 'error');
   const labels = {
-    connected: backend.apiBase ? '已连云端后端' : '后端口令已通过',
-    auth_required: '需输入访问口令',
+    connected: backend.apiBase ? '已连云端后端' : backend.authRequired ? '已通过口令验证' : '已连接后端',
+    auth_required: '输入访问口令',
     error: '后端连接异常',
     unconfigured: '连接选片后端'
   };
   toggle.textContent = labels[backend.state] || '连接选片后端';
   panel.hidden = !backend.panelOpen;
   const collapse = $('backend-collapse');
-  collapse.hidden = !isLocalHost && backend.state !== 'connected';
+  collapse.hidden = !sameOriginBackend && backend.state !== 'connected';
+  const hideUrl = sameOriginBackend && !backend.apiBase;
+  $('backend-url-field').hidden = hideUrl;
+  $('backend-title').textContent = hideUrl ? '输入拾帧访问口令' : '连接选片后端服务';
+  $('backend-save').textContent = hideUrl ? '验证并进入' : '测试并连接';
   const urlInput = $('backend-url');
-  urlInput.required = !isLocalHost;
+  urlInput.required = !sameOriginBackend;
   if (!urlInput.matches(':focus') && urlInput.value !== backend.apiBase) urlInput.value = backend.apiBase;
   const tokenInput = $('backend-token');
   if (!tokenInput.matches(':focus') && tokenInput.value !== backend.token) tokenInput.value = backend.token;
   $('backend-clear').hidden = !backend.apiBase && !backend.token;
-  if (backend.state === 'connected' && backend.apiBase) {
+  if (hideUrl && backend.state === 'connected') {
+    $('backend-summary').textContent = '访问口令已验证并保存在当前浏览器，随时可更换或清除。';
+  } else if (backend.state === 'connected' && backend.apiBase) {
     $('backend-summary').textContent = '当前已连接到 ' + backend.apiBase + '。可以随时更换后端地址或更新访问口令。';
   } else if (backend.state === 'auth_required') {
-    $('backend-summary').textContent = '后端服务已启用访问口令保护，请输入口令后再继续选片。';
+    $('backend-summary').textContent = '当前选片服务已启用访问口令保护，输入一次后会在本浏览器记住。';
   } else if (isLocalHost) {
     $('backend-summary').textContent = '本机服务默认无需填写地址；如需测试远程后端或填写口令，可在此配置。';
   } else {
-    $('backend-summary').textContent = '当前页面托管在 mossbell.cn/shizhen/。填入你的云服务器 HTTPS 后端地址和访问口令，即可在线上传视频选片。';
+    $('backend-summary').textContent = '填入你的云服务器 HTTPS 后端地址和访问口令，即可在线上传视频选片。';
   }
 }
 async function verifyBackendConnection(candidateBase, candidateToken, {save = false, quiet = false} = {}) {
@@ -107,7 +116,7 @@ async function verifyBackendConnection(candidateBase, candidateToken, {save = fa
     feedbackNode.hidden = !text;
     feedbackNode.classList.toggle('failed', failed);
   };
-  if (!isLocalHost && !candidateBase) {
+  if (!sameOriginBackend && !candidateBase) {
     backend.state = 'unconfigured';
     backend.panelOpen = true;
     setNote('请填写以 https:// 开头的后端地址。', true);
@@ -989,7 +998,7 @@ async function bootWorkbench() {
     $('cloud-config-status').textContent = '连接选片后端后可读取云端复核配置。';
     return;
   }
-  const ok = await verifyBackendConnection(backend.apiBase, backend.token, {save: false, quiet: isLocalHost && !backend.apiBase});
+  const ok = await verifyBackendConnection(backend.apiBase, backend.token, {save: false, quiet: sameOriginBackend && !backend.apiBase && !backend.token});
   if (!ok) {
     $('sample-grid').replaceChildren(elem('p', 'muted', '请先在上方完成后端连接与口令验证。'));
     $('cloud-config-status').textContent = '等待连接选片后端。';
